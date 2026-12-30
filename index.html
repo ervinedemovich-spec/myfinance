@@ -264,7 +264,7 @@ const CATS = {
 };
 const PAGES = {
   dashboard:['Главная','grid'], income:['Доходы','up'], expense:['Расходы','down'], history:['История операций','list'],
-  analytics:['Аналитика','chart'], budgets:['Бюджеты','pie'], goals:['Финансовые цели','target'], settings:['Настройки','gear']
+  analytics:['Аналитика','chart'], budgets:['Бюджеты','pie'], family:['Семейный бюджет','users'], goals:['Финансовые цели','target'], settings:['Настройки','gear']
 };
 const ICONS = {
   grid:'<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
@@ -272,6 +272,7 @@ const ICONS = {
   list:'<path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
   chart:'<path d="M3 3v18h18M7 15l4-5 3 3 5-7"/>', pie:'<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.500 9H15z"/>',
   target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  users:'<circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 4a4 4 0 0 1 0 8M18 14.500a6 6 0 0 1 4 5.500v1"/>',
   gear:'<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
   wallet:'<path d="M3 7a2 2 0 0 1 2-2h12v3M3 7v11a2 2 0 0 0 2 2h15V8H5a2 2 0 0 1-2-1z"/><path d="M16 14h.01"/>',
   case:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V4h6v3M3 13h18"/>',
@@ -323,7 +324,9 @@ const shortNum = n => state.settings.hide ? '••' : new Intl.NumberFormat('ru
 
 /* ================= Данные ================= */
 const defaultSettings = () => ({name:'', hide:false, compact:false, anim:true, kopecks:false, accent:'gold'});
-const emptyState = () => ({version:1, initialBalance:100000, operations:[], budgets:{total:0, categories:{}}, goals:[], settings:defaultSettings()});
+const emptyState = () => ({version:1, initialBalance:100000, operations:[], budgets:{total:0, categories:{}}, goals:[], members:[], settings:defaultSettings()});
+const MEMBER_COLORS = ['#d4af62','#f28ab2','#6ea8fe','#4fd19a','#a98bfa','#f4915a','#56cfc4','#8fd067'];
+const memberById = id => state.members.find(m => m.id === id);
 
 function demoState() {
   const s = emptyState(), now = new Date();
@@ -353,6 +356,11 @@ function demoState() {
   s.budgets = {total:110000, categories:{'Продукты':28000, 'Транспорт':8000, 'Жильё':42000, 'Развлечения':9000, 'Покупки':12000, 'Подписки':1500}};
   const goal = (name, target, saved, months) => ({id:uid(), name, target, saved, date:iso(new Date(now.getFullYear(), now.getMonth() + months, 1))});
   s.goals = [goal('Купить автомобиль', 2500000, 850000, 20), goal('Купить квартиру', 12000000, 2400000, 60), goal('Финансовая подушка', 600000, 420000, 8), goal('Отпуск у моря', 250000, 175000, 5)];
+  const member = (name, role, limit) => ({id:uid(), name, role, limit});
+  s.members = [member('Алексей', 'Супруг', 30000), member('Мария', 'Супруга', 35000), member('Дети', 'Ребёнок', 8000)];
+  const [he, she, kids] = s.members.map(m => m.id);
+  const owner = {'Зарплата':he, 'Бизнес':she, 'Подработка':she, 'Транспорт':he, 'Покупки':she, 'Здоровье':kids, 'Развлечения':she, 'Подписки':he};
+  s.operations.forEach(o => o.member = owner[o.category] || '');
   return s;
 }
 
@@ -363,10 +371,16 @@ function sanitize(raw) {
   const ids = new Set();
   const safeId = id => { let v = /^[\w-]{1,40}$/.test(id) && !ids.has(id) ? String(id) : uid(); ids.add(v); return v; };
   if (Number.isFinite(+raw.initialBalance)) s.initialBalance = round(+raw.initialBalance);
+  const memberIds = new Map(); // старый id -> проверенный id
+  s.members = (Array.isArray(raw.members) ? raw.members : []).filter(m => m && m.name).map(m => {
+    const id = safeId(m.id);
+    memberIds.set(m.id, id);
+    return {id, name:String(m.name).slice(0, 30), role:String(m.role || '').slice(0, 30), limit:num(m.limit)};
+  });
   s.operations = raw.operations.filter(o => o && CATS.hasOwnProperty(o.type) && num(o.amount) && isDate(o.date)).map(o => ({
     id:safeId(o.id), type:o.type, amount:num(o.amount), date:o.date,
     category: Object.prototype.hasOwnProperty.call(CATS[o.type], o.category) ? o.category : 'Другое',
-    description:String(o.description || '').slice(0, 120), created:+o.created || 0
+    description:String(o.description || '').slice(0, 120), created:+o.created || 0, member:memberIds.get(o.member) || ''
   }));
   const b = raw.budgets || {};
   s.budgets.total = num(b.total);
@@ -426,12 +440,24 @@ function budgetRows(month) {
   if (state.budgets.total) rows.unshift({name:'Общий бюджет', limit: state.budgets.total, spent: totals(inMonth(month)).expense, total:true});
   return rows.map(r => ({...r, ...budgetInfo(r.spent, r.limit)}));
 }
+function memberRows(month) {
+  const ops = inMonth(month);
+  return state.members.map((m, i) => {
+    const t = totals(ops.filter(o => o.member === m.id));
+    return {...m, ...t, color:MEMBER_COLORS[i % MEMBER_COLORS.length], ...budgetInfo(t.expense, m.limit)};
+  });
+}
 function notifications() {
   const list = [];
   budgetRows(monthKey()).forEach(r => {
     if (r.cls === 'over') list.push({type:'bad', title:`Превышен лимит: ${r.name}`, text:`Перерасход ${money(r.spent - r.limit)}`, page:'budgets'});
     else if (r.cls === 'warn') list.push({type:'warn', title:`${r.name}: использовано ${Math.floor(r.pct)}%`, text:`Осталось ${money(r.limit - r.spent)}`, page:'budgets'});
   });
+  memberRows(monthKey()).filter(m => m.cls).forEach(m => list.push({
+    type: m.cls === 'over' ? 'bad' : 'warn', page:'family',
+    title: m.cls === 'over' ? `Превышен личный лимит: ${m.name}` : `${m.name}: использовано ${Math.floor(m.pct)}% лимита`,
+    text: m.cls === 'over' ? `Перерасход ${money(m.expense - m.limit)}` : `Осталось ${money(m.limit - m.expense)}`
+  }));
   state.goals.forEach(g => {
     const days = Math.round((parseDate(g.date) - parseDate(today())) / 864e5);
     if (g.saved >= g.target) list.push({type:'ok', title:`Цель достигнута: ${g.name}`, text:'Поздравляем!', page:'goals'});
@@ -445,7 +471,7 @@ function notifications() {
 let page = 'dashboard';
 let charts = [];
 const ui = {period:'month', from:addDays(today(), -89), to:today(), budgetMonth:monthKey(), filters:{}};
-const filtersFor = p => ui.filters[p] || (ui.filters[p] = {q:'', category:'', type:'', from:'', to:'', sort:'new', limit:20});
+const filtersFor = p => ui.filters[p] || (ui.filters[p] = {q:'', category:'', type:'', member:'', from:'', to:'', sort:'new', limit:20});
 
 function toast(text, type = 'ok') {
   const el = document.createElement('div');
@@ -495,7 +521,7 @@ function opRow(o) {
   const [color, ic] = CATS[o.type][o.category];
   return `<div class="row">
     <div class="cat-ic" style="color:${color};background:${color}1f">${icon(ic)}</div>
-    <div style="min-width:0"><div class="row-title" title="${esc(o.description)}">${esc(o.description || o.category)}</div><div class="small muted">${o.category} · ${fmtDate(o.date)}</div></div>
+    <div style="min-width:0"><div class="row-title" title="${esc(o.description)}">${esc(o.description || o.category)}</div><div class="small muted">${o.category} · ${fmtDate(o.date)}${memberById(o.member) ? ' · ' + esc(memberById(o.member).name) : ''}</div></div>
     <div class="row-amt num ${o.type === 'income' ? 'green' : 'red'}">${o.type === 'income' ? '+' : '−'}${money(o.amount)}</div>
     <div class="row-act"><button class="icon-btn sm" data-action="edit-op" data-id="${o.id}" aria-label="Редактировать" title="Редактировать">${icon('edit')}</button><button class="icon-btn sm danger" data-action="del-op" data-id="${o.id}" aria-label="Удалить" title="Удалить">${icon('trash')}</button></div>
   </div>`;
@@ -693,6 +719,47 @@ const views = {
       <button class="add-card" style="min-height:150px" data-action="edit-budget" data-id="">+ Лимит по категории</button>
     </div>`;
   },
+  family() {
+    const month = ui.budgetMonth, rows = memberRows(month), ops = inMonth(month), t = totals(ops);
+    const shared = totals(ops.filter(o => !o.member));
+    const limit = state.budgets.total, info = budgetInfo(t.expense, limit);
+    const share = (title, key, sharedValue) => {
+      const items = [...rows.map(r => [esc(r.name), r[key], r.color]), ['Общие', sharedValue, '#77757f']];
+      return `<div class="card"><div class="card-head"><h2>${title}</h2></div>${t[key] ? items.map(([name, v, color]) => `
+        <div class="between"><span><i class="dot" style="background:${color}"></i>${name}</span><span class="num muted">${Math.round(v / t[key] * 100)}% · <b style="color:var(--text)">${money(v)}</b></span></div>
+        <div class="progress"><i style="width:${v / t[key] * 100}%;background:${color};box-shadow:none"></i></div>`).join('') : empty('За этот месяц операций нет')}</div>`;
+    };
+    return `
+    <div class="between" style="margin-bottom:var(--gap)">
+      <label class="field" style="width:230px">Месяц<select data-change="budgetMonth">${Array.from({length:12}, (_, i) => monthKey(-i)).map(k => `<option value="${k}" ${k === month ? 'selected' : ''}>${monthName(k)}</option>`).join('')}</select></label>
+      <button class="btn btn-gold" data-action="add-member">${icon('plus')}Добавить участника</button>
+    </div>
+    <div class="grid g3">
+      ${statCard('Доходы семьи', money(t.income), 'up', 'green', monthName(month))}
+      ${statCard('Расходы семьи', money(t.expense), 'down', 'red', `Из них общие: ${money(shared.expense)}`)}
+      ${statCard('Остаток за месяц', money(t.net, true), 'users', '', `Участников: ${state.members.length}`)}
+    </div>
+    <div class="grid"><div class="card ${info.cls}">
+      <div class="card-head"><h2>Общий лимит семьи на месяц</h2><button class="btn sm" data-action="edit-budget" data-id="total">${icon('edit')}${limit ? 'Изменить' : 'Задать'}</button></div>
+      ${limit ? `<div class="between"><span class="num">${money(t.expense)} <span class="muted">из ${money(limit)}</span></span><span class="pill ${info.cls === 'over' ? 'over' : ''}">${Math.round(info.pct)}%</span></div>${bar(info.pct, info.cls)}<div class="muted">${limit >= t.expense ? `Остаток: ${money(limit - t.expense)}` : `<span class="red">Перерасход: ${money(t.expense - limit)}</span>`}</div>`
+        : '<p class="muted">Лимит не задан. Он же используется в разделе «Бюджеты».</p>'}
+    </div></div>
+    <div class="grid g3">
+      ${rows.map(r => `<div class="card ${r.cls}">
+        <div class="between">
+          <div style="display:flex;gap:12px;align-items:center;min-width:0"><div class="cat-ic" style="color:${r.color};background:${r.color}1f;font:700 18px var(--serif)">${esc([...r.name][0].toUpperCase())}</div><div style="min-width:0"><b style="overflow-wrap:anywhere">${esc(r.name)}</b><div class="small muted">${esc(r.role || 'Участник семьи')}</div></div></div>
+          <div class="row-act"><button class="icon-btn sm" data-action="edit-member" data-id="${r.id}" aria-label="Редактировать участника">${icon('edit')}</button><button class="icon-btn sm danger" data-action="del-member" data-id="${r.id}" aria-label="Удалить участника">${icon('trash')}</button></div>
+        </div>
+        <div class="between" style="margin-top:16px"><span class="muted">Доходы</span><b class="num green">${money(r.income)}</b></div>
+        <div class="between"><span class="muted">Расходы</span><b class="num red">${money(r.expense)}</b></div>
+        ${r.limit ? `${bar(r.pct, r.cls)}<div class="between small"><span class="muted">Личный лимит ${money(r.limit)}</span><span class="pill ${r.cls === 'over' ? 'over' : ''}">${Math.round(r.pct)}%</span></div>` : '<div class="small muted" style="margin-top:12px">Личный лимит не задан</div>'}
+        <button class="btn sm" style="margin-top:14px" data-action="member-history" data-id="${r.id}">${icon('list')}Операции за всё время</button>
+      </div>`).join('')}
+      <button class="add-card" data-action="add-member">+ Участник семьи</button>
+    </div>
+    ${state.members.length ? `<div class="grid g2">${share('Кто сколько зарабатывает', 'income', shared.income)}${share('Кто сколько тратит', 'expense', shared.expense)}</div>`
+      : '<div class="card muted">Добавьте участников семьи, затем выбирайте в поле «Участник», кому принадлежит операция. Уже внесённые операции считаются общими, пока вы их не измените.</div>'}`;
+  },
   goals() {
     const saved = round(state.goals.reduce((a, g) => a + g.saved, 0)), target = round(state.goals.reduce((a, g) => a + g.target, 0));
     const done = state.goals.filter(g => g.saved >= g.target).length;
@@ -781,6 +848,7 @@ function filterBar(p) {
     <label class="field wide">Поиск<input type="search" data-filter="q" value="${esc(f.q)}" placeholder="Описание, категория, сумма"></label>
     ${p === 'history' ? `<label class="field">Тип<select data-filter="type">${opt('', 'Все', f.type)}${opt('income', 'Доходы', f.type)}${opt('expense', 'Расходы', f.type)}</select></label>` : ''}
     <label class="field">Категория<select data-filter="category">${opt('', 'Все категории', f.category)}${cats.map(c => opt(c, c, f.category)).join('')}</select></label>
+    ${state.members.length ? `<label class="field">Участник<select data-filter="member">${opt('', 'Вся семья', f.member)}${opt('none', 'Общие', f.member)}${state.members.map(m => opt(m.id, esc(m.name), f.member)).join('')}</select></label>` : ''}
     <label class="field">Дата с<input type="date" data-filter="from" value="${f.from}"></label>
     <label class="field">Дата по<input type="date" data-filter="to" value="${f.to}"></label>
     <label class="field">Сортировка<select data-filter="sort">${opt('new', 'Сначала новые', f.sort)}${opt('old', 'Сначала старые', f.sort)}${opt('big', 'Сначала крупные', f.sort)}${opt('small', 'Сначала мелкие', f.sort)}</select></label>
@@ -792,6 +860,7 @@ function listHTML(p) {
   let list = sorted(state.operations).filter(o =>
     (p === 'history' ? !f.type || o.type === f.type : o.type === p) &&
     (!f.category || o.category === f.category) &&
+    (!f.member || (f.member === 'none' ? !o.member : o.member === f.member)) &&
     (!f.from || o.date >= f.from) && (!f.to || o.date <= f.to) &&
     (!q || `${o.description} ${o.category} ${o.amount} ${String(o.amount).replace('.', ',')} ${fmtDate(o.date)}`.toLowerCase().replace(/ё/g, 'е').includes(q)));
   if (f.sort === 'old') list.reverse();
@@ -848,6 +917,7 @@ function opForm(op, type = 'expense') {
     <label class="field">Дата<input type="date" name="date" value="${o.date}" max="${today()}"></label>
     <label class="field full">Категория<select name="category"></select></label>
     <label class="field full">Описание<input name="description" maxlength="120" value="${esc(o.description)}" placeholder="Например, покупки в супермаркете"></label>
+    ${state.members.length ? `<label class="field full">Участник<select name="member"><option value="">Общее (вся семья)</option>${state.members.map(x => `<option value="${x.id}" ${x.id === o.member ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
     <div class="full error" role="alert"></div>
     <div class="full modal-actions"><button type="button" class="btn" data-action="close">Отмена</button><button class="btn btn-gold">${op ? 'Сохранить' : 'Добавить'}</button></div>
   </form>`);
@@ -868,13 +938,39 @@ function opForm(op, type = 'expense') {
     const amount = parseAmount(form.amount.value), date = form.date.value, err = $('.error', form);
     if (!(amount > 0)) { err.textContent = 'Введите сумму больше нуля, например 1500,50'; form.amount.focus(); return; }
     if (!isDate(date) || date < '1900-01-01' || date > today()) { err.textContent = 'Укажите дату не позже сегодняшней'; form.date.focus(); return; }
-    const data = {type:cur, amount, date, category:form.category.value, description:form.description.value.trim()};
+    const data = {type:cur, amount, date, category:form.category.value, description:form.description.value.trim(), member:form.elements.member ? form.elements.member.value : ''};
     const before = budgetRows(monthKey()).filter(r => r.cls === 'over').map(r => r.name);
+    const membersBefore = memberRows(monthKey()).filter(r => r.cls === 'over').map(r => r.id);
     if (op) Object.assign(state.operations.find(x => x.id === op.id) || {}, data);
     else state.operations.push({id:uid(), created:Date.now(), ...data});
     closeModal();
     commit(op ? 'Операция обновлена' : cur === 'income' ? 'Доход добавлен' : 'Расход добавлен');
     budgetRows(monthKey()).filter(r => r.cls === 'over' && !before.includes(r.name)).forEach(r => toast(`Превышен лимит: ${r.name}`, 'bad'));
+    memberRows(monthKey()).filter(r => r.cls === 'over' && !membersBefore.includes(r.id)).forEach(r => toast(`Превышен личный лимит: ${r.name}`, 'bad'));
+  };
+}
+
+function memberForm(member) {
+  const x = member || {name:'', role:'', limit:0};
+  const m = openModal(member ? 'Редактировать участника' : 'Новый участник семьи', `<form class="form" novalidate>
+    <label class="field full">Имя<input name="person" maxlength="30" value="${esc(x.name)}" placeholder="Например, Анна"></label>
+    <label class="field">Роль<input name="role" maxlength="30" value="${esc(x.role)}" list="roles" placeholder="Супруга, ребёнок…"></label>
+    <datalist id="roles"><option value="Супруг"><option value="Супруга"><option value="Ребёнок"><option value="Родитель"></datalist>
+    <label class="field">Лимит расходов в месяц, ₽<input name="limit" inputmode="decimal" value="${x.limit ? String(x.limit).replace('.', ',') : ''}" placeholder="Необязательно"></label>
+    <div class="full error" role="alert"></div>
+    <div class="full modal-actions"><button type="button" class="btn" data-action="close">Отмена</button><button class="btn btn-gold">${member ? 'Сохранить' : 'Добавить'}</button></div>
+  </form>`);
+  const form = $('form', m);
+  form.onsubmit = e => {
+    e.preventDefault();
+    const name = form.elements.person.value.trim(), role = form.elements.role.value.trim();
+    const raw = form.elements.limit.value.trim(), limit = raw ? parseAmount(raw) : 0, err = $('.error', form);
+    if (!name) return void (err.textContent = 'Введите имя');
+    if (!(limit >= 0)) return void (err.textContent = 'Проверьте сумму лимита');
+    if (member) Object.assign(memberById(member.id) || {}, {name, role, limit});
+    else state.members.push({id:uid(), name, role, limit});
+    closeModal();
+    commit(member ? 'Участник обновлён' : 'Участник добавлен');
   };
 }
 
@@ -990,6 +1086,18 @@ const actions = {
     const o = state.operations.find(x => x.id === id);
     if (o) ask('Удалить операцию?', `${o.description || o.category}, ${money(o.amount)}, ${fmtDate(o.date)}. Действие нельзя отменить.`, 'Удалить', () => { state.operations = state.operations.filter(x => x.id !== id); commit('Операция удалена'); });
   },
+  'add-member': () => memberForm(),
+  'edit-member': id => { const m = memberById(id); if (m) memberForm(m); },
+  'del-member': id => {
+    const m = memberById(id);
+    if (m) ask('Удалить участника?', `${m.name} будет удалён. Его операции сохранятся и станут общими.`, 'Удалить', () => {
+      state.members = state.members.filter(x => x.id !== id);
+      state.operations.forEach(o => { if (o.member === id) o.member = ''; });
+      ui.filters = {};
+      commit('Участник удалён');
+    });
+  },
+  'member-history': id => { delete ui.filters.history; filtersFor('history').member = id; location.hash = 'history'; },
   'add-goal': () => goalForm(),
   'edit-goal': id => { const g = state.goals.find(x => x.id === id); if (g) goalForm(g); },
   'fund-goal': id => { const g = state.goals.find(x => x.id === id); if (g) fundForm(g); },
@@ -1010,10 +1118,10 @@ const actions = {
   notifications: showNotifications,
   export: exportData,
   import: () => $('#importFile').click(),
-  demo: () => ask('Загрузить демо-данные?', 'Текущие операции, бюджеты и цели будут заменены демонстрационными.', 'Заменить', () => {
+  demo: () => ask('Загрузить демо-данные?', 'Текущие операции, бюджеты, цели и участники семьи будут заменены демонстрационными.', 'Заменить', () => {
     const settings = state.settings; state = demoState(); state.settings = settings; ui.filters = {}; commit('Демо-данные загружены');
   }),
-  clear: () => ask('Удалить все данные?', 'Операции, бюджеты и цели будут удалены без возможности восстановления. Начальный баланс вернётся к 100 000 ₽.', 'Удалить всё', () => {
+  clear: () => ask('Удалить все данные?', 'Операции, бюджеты, цели и участники семьи будут удалены без возможности восстановления. Начальный баланс вернётся к 100 000 ₽.', 'Удалить всё', () => {
     const settings = state.settings; state = emptyState(); state.settings = settings; ui.filters = {}; commit('Все данные удалены');
   })
 };
