@@ -193,6 +193,13 @@ label.field>input,label.field>select{margin-top:6px;color:var(--text);font-size:
 .note{display:flex;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
 .fab,.shade{display:none}
 
+/* ===== Общий доступ ===== */
+#auth:not(:empty){position:fixed;inset:0;z-index:80;background:radial-gradient(600px 400px at 50% 0,rgba(var(--rgb),.18),transparent 70%),var(--bg);display:grid;place-items:center;padding:16px;overflow-y:auto}
+#auth .modal{width:min(400px,100%)}
+body.guest [data-action^="add-"]:not(#fab),body.guest [data-action^="edit-"],body.guest [data-action^="del-"],body.guest [data-action="fund-goal"],body.guest .add-card{display:none!important}
+pre.code{background:#0c0c0f;border:1px solid var(--line2);border-radius:12px;padding:12px;font-size:11px;overflow:auto;max-height:260px;margin-top:12px}
+ol.steps{padding-left:20px;color:var(--soft);display:grid;gap:6px;margin-top:10px}
+
 /* ===== Настройка анимаций ===== */
 body.no-anim *,body.no-anim *::before,body.no-anim *::after{animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -248,6 +255,7 @@ body.no-anim *,body.no-anim *::before,body.no-anim *::after{animation:none!impor
 
 <button class="fab" data-action="add-op" id="fab" aria-label="Добавить операцию"></button>
 <div id="modalRoot"></div>
+<div id="auth"></div>
 <div id="toasts" aria-live="polite"></div>
 <div id="tip"></div>
 <input type="file" id="importFile" accept=".json,application/json" hidden>
@@ -258,8 +266,19 @@ body.no-anim *,body.no-anim *::before,body.no-anim *::after{animation:none!impor
 
 /* ================= Константы ================= */
 const KEY = 'finkontrol_premium_v1';
+
+/* ===== ОБЩИЙ ДОСТУП: впишите данные своего проекта Firebase =====
+   Пока поля пустые, сайт работает только в этом браузере. */
+const CLOUD = {
+  apiKey: '',        // Project settings → Web API Key
+  databaseURL: '',   // Realtime Database → адрес вида https://xxx.firebaseio.com
+  ownerUid: ''       // Authentication → Users → UID вашего аккаунта
+};
+const cloudOn = Boolean(CLOUD.apiKey && CLOUD.databaseURL && CLOUD.ownerUid);
+let role = cloudOn ? 'none' : 'local'; // local | none | owner | guest
+
 const CATS = {
-  income: {'Зарплата':['#4fd19a','wallet'],'Бизнес':['#d4af62','case'],'Инвестиции':['#6ea8fe','trend'],'Подработка':['#a98bfa','bolt'],'Подарки':['#f28ab2','gift'],'Другое':['#9a98a3','dots']},
+  income: {'Семейный взнос':['#f1d99b','users'],'Зарплата':['#4fd19a','wallet'],'Бизнес':['#d4af62','case'],'Инвестиции':['#6ea8fe','trend'],'Подработка':['#a98bfa','bolt'],'Подарки':['#f28ab2','gift'],'Другое':['#9a98a3','dots']},
   expense:{'Продукты':['#e8b85c','cart'],'Транспорт':['#6ea8fe','car'],'Жильё':['#b08cf5','home'],'Развлечения':['#f27fb0','film'],'Покупки':['#f4915a','bag'],'Здоровье':['#56cfc4','heart'],'Подписки':['#8fd067','repeat'],'Другое':['#9a98a3','dots']}
 };
 const PAGES = {
@@ -324,7 +343,7 @@ const shortNum = n => state.settings.hide ? '••' : new Intl.NumberFormat('ru
 
 /* ================= Данные ================= */
 const defaultSettings = () => ({name:'', hide:false, compact:false, anim:true, kopecks:false, accent:'gold'});
-const emptyState = () => ({version:1, initialBalance:100000, operations:[], budgets:{total:0, categories:{}}, goals:[], members:[], settings:defaultSettings()});
+const emptyState = () => ({version:1, initialBalance:100000, operations:[], budgets:{total:0, categories:{}}, goals:[], members:[], log:[], settings:defaultSettings()});
 const MEMBER_COLORS = ['#d4af62','#f28ab2','#6ea8fe','#4fd19a','#a98bfa','#f4915a','#56cfc4','#8fd067'];
 const memberById = id => state.members.find(m => m.id === id);
 
@@ -375,8 +394,11 @@ function sanitize(raw) {
   s.members = (Array.isArray(raw.members) ? raw.members : []).filter(m => m && m.name).map(m => {
     const id = safeId(m.id);
     memberIds.set(m.id, id);
-    return {id, name:String(m.name).slice(0, 30), role:String(m.role || '').slice(0, 30), limit:num(m.limit)};
+    return {id, name:String(m.name).slice(0, 30), role:String(m.role || '').slice(0, 30), limit:num(m.limit),
+      uid:/^\w{1,128}$/.test(m.uid || '') ? m.uid : '', email:String(m.email || '').slice(0, 100)};
   });
+  s.log = (Array.isArray(raw.log) ? raw.log : []).filter(l => l && l.text).slice(0, 50)
+    .map(l => ({t:+l.t || 0, who:String(l.who || '').slice(0, 30), text:String(l.text).slice(0, 200), amount:num(l.amount)}));
   s.operations = raw.operations.filter(o => o && CATS.hasOwnProperty(o.type) && num(o.amount) && isDate(o.date)).map(o => ({
     id:safeId(o.id), type:o.type, amount:num(o.amount), date:o.date,
     category: Object.prototype.hasOwnProperty.call(CATS[o.type], o.category) ? o.category : 'Другое',
@@ -400,7 +422,7 @@ function load() {
   let raw = null;
   try { raw = localStorage.getItem(KEY); }
   catch (e) { loadWarning = 'Браузер запретил локальное хранилище: изменения не сохранятся'; return demoState(); }
-  if (raw === null) return demoState();
+  if (raw === null) return cloudOn ? emptyState() : demoState();
   try { return sanitize(JSON.parse(raw)); }
   catch (e) {
     try { localStorage.setItem(KEY + '_backup', raw); } catch (_) {}
@@ -409,7 +431,12 @@ function load() {
   }
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(state)); return true; }
+  try {
+    // участник не хранит чужие данные на устройстве — только свои настройки отображения
+    if (role === 'guest') localStorage.setItem(KEY + '_prefs', JSON.stringify(state.settings));
+    else if (role !== 'none') localStorage.setItem(KEY, JSON.stringify(state));
+    return true;
+  }
   catch (e) { toast('Не удалось сохранить данные в браузере. Сделайте экспорт в JSON', 'bad'); return false; }
 }
 let state = load();
@@ -500,11 +527,18 @@ function ask(title, text, okLabel, onOk) {
   $('#okBtn', m).onclick = () => { closeModal(); onOk(); };
   $('.modal-actions .btn', m).focus();
 }
-function commit(message) {
+function commit(message, detail, amount = 0) {
+  if (detail && role !== 'guest') state.log = [{t:Date.now(), who:state.settings.name || 'Создатель', text:detail, amount}, ...state.log].slice(0, 50);
   const ok = save();
+  if (role === 'owner') { markDirty(); publish(); }
   render(false);
   if (ok && message) toast(message);
 }
+function feedCard() {
+  const items = [...state.log].sort((a, b) => b.t - a.t).slice(0, 10);
+  return `<div class="card" style="margin-bottom:var(--gap)"><div class="card-head"><h2>Лента изменений</h2></div>${items.map(l => `<div class="note"><span class="gold">${icon('repeat')}</span><div style="min-width:0;overflow-wrap:anywhere"><b>${esc(l.who)}</b> ${esc(l.text)}${l.amount ? ` — <b class="num">${money(l.amount)}</b>` : ''}<div class="small muted">${new Date(l.t).toLocaleString('ru-RU', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'})}</div></div></div>`).join('') || '<p class="muted">Изменений пока нет.</p>'}</div>`;
+}
+const contributeBtn = () => `<button class="btn btn-gold" data-action="contribute">${icon('plus')}Внести в семейный бюджет</button>`;
 
 const empty = (text, action, label) => `<div class="empty">${icon('wallet')}<div>${text}</div>${action ? `<button class="btn btn-gold" data-action="${action}">${icon('plus')}${label}</button>` : ''}</div>`;
 const statCard = (label, value, ic, cls, sub) => `<div class="card stat"><div class="stat-top"><span>${label}</span><span class="stat-ic ${cls}">${icon(ic)}</span></div><div class="stat-val num ${cls}">${value}</div><div class="small muted">${sub}</div></div>`;
@@ -636,7 +670,7 @@ const views = {
         <div class="balance num">${money(balance())}</div>
         <div class="small muted">Начальный баланс: ${money(state.initialBalance)}</div>
       </div>
-      <div class="hero-actions"><button class="btn btn-gold" data-action="add-income">${icon('plus')}Добавить доход</button><button class="btn" data-action="add-expense">${icon('down')}Добавить расход</button></div>
+      <div class="hero-actions">${role === 'guest' ? contributeBtn() : ''}<button class="btn btn-gold" data-action="add-income">${icon('plus')}Добавить доход</button><button class="btn" data-action="add-expense">${icon('down')}Добавить расход</button></div>
     </section>
     <div class="grid g4">
       ${statCard('Доходы за месяц', money(cur.income), 'up', 'green', change(cur.income, prev.income) + ' к прошлому месяцу')}
@@ -659,7 +693,8 @@ const views = {
           ${state.budgets.total ? (() => { const b = budgets[0]; return `<div class="between"><b class="num">${money(b.spent)}</b><span class="muted num">из ${money(b.limit)}</span></div>${bar(b.pct, b.cls)}<div class="small muted">Использовано ${Math.round(b.pct)}%</div>`; })() : '<p class="muted">Общий лимит пока не задан.</p>'}
         </div>
       </div>
-    </div>`;
+    </div>
+    ${feedCard()}`;
   },
   income: () => typePage('income'),
   expense: () => typePage('expense'),
@@ -732,7 +767,7 @@ const views = {
     return `
     <div class="between" style="margin-bottom:var(--gap)">
       <label class="field" style="width:230px">Месяц<select data-change="budgetMonth">${Array.from({length:12}, (_, i) => monthKey(-i)).map(k => `<option value="${k}" ${k === month ? 'selected' : ''}>${monthName(k)}</option>`).join('')}</select></label>
-      <button class="btn btn-gold" data-action="add-member">${icon('plus')}Добавить участника</button>
+      ${role === 'guest' ? contributeBtn() : `<button class="btn btn-gold" data-action="add-member">${icon('plus')}Добавить участника</button>`}
     </div>
     <div class="grid g3">
       ${statCard('Доходы семьи', money(t.income), 'up', 'green', monthName(month))}
@@ -758,7 +793,8 @@ const views = {
       <button class="add-card" data-action="add-member">+ Участник семьи</button>
     </div>
     ${state.members.length ? `<div class="grid g2">${share('Кто сколько зарабатывает', 'income', shared.income)}${share('Кто сколько тратит', 'expense', shared.expense)}</div>`
-      : '<div class="card muted">Добавьте участников семьи, затем выбирайте в поле «Участник», кому принадлежит операция. Уже внесённые операции считаются общими, пока вы их не измените.</div>'}`;
+      : '<div class="card muted" style="margin-bottom:var(--gap)">Добавьте участников семьи, затем выбирайте в поле «Участник», кому принадлежит операция. Уже внесённые операции считаются общими, пока вы их не измените.</div>'}
+    ${feedCard()}`;
   },
   goals() {
     const saved = round(state.goals.reduce((a, g) => a + g.saved, 0)), target = round(state.goals.reduce((a, g) => a + g.target, 0));
@@ -791,7 +827,15 @@ const views = {
   settings() {
     const s = state.settings;
     const sw = (key, title, text) => `<div class="setting"><div><b>${title}</b><div class="small muted">${text}</div></div><button class="switch" role="switch" aria-checked="${s[key]}" aria-label="${title}" data-action="toggle" data-id="${key}"></button></div>`;
-    return `
+    if (role === 'guest') return `<div class="grid g2">
+      <div class="card"><div class="card-head"><h2>Отображение</h2></div>${sw('hide', 'Скрывать суммы', 'Конфиденциальный режим')}${sw('compact', 'Компактный режим', 'Меньше отступы')}${sw('anim', 'Анимации', 'Плавные переходы')}</div>
+      <div class="card"><div class="card-head"><h2>Мой доступ</h2></div><p class="muted">Вы участник семейного бюджета: видите все данные и можете вносить деньги. Изменять и удалять записи может только создатель.</p><div class="btn-row">${contributeBtn()}<button class="btn" data-action="logout">Выйти</button></div></div>
+    </div>`;
+    const sharing = `<div class="card" style="margin-bottom:var(--gap)"><div class="card-head"><h2>Общий доступ для семьи</h2><span class="pill ${cloudOn ? 'done' : ''}">${cloudOn ? 'Подключён' : 'Не настроен'}</span></div>
+      ${cloudOn ? `<p class="muted">Выдать доступ: «Семейный бюджет» → добавить или изменить участника → указать email и пароль. Затем отправьте ему адрес сайта.</p><div class="btn-row"><button class="btn" data-action="logout">Выйти из аккаунта</button></div>`
+      : `<ol class="steps"><li>Создайте проект на console.firebase.google.com.</li><li>Authentication → Sign-in method: включите Email/Password. Во вкладке Users добавьте свой аккаунт и скопируйте его UID.</li><li>Realtime Database → Create Database (режим locked).</li><li>Во вкладке Rules вставьте правила (кнопка ниже), заменив ВАШ_UID, и нажмите Publish.</li><li>Впишите apiKey, databaseURL и ownerUid в блок CLOUD в начале скрипта index.html.</li><li>Сделайте экспорт JSON, разместите index.html на хостинге (например, app.netlify.com/drop), войдите и импортируйте файл.</li></ol>`}
+      <div class="btn-row"><button class="btn" data-action="rules">Показать правила базы</button></div></div>`;
+    return `${sharing}
     <div class="grid g2">
       <form class="card" id="profileForm"><div class="card-head"><h2>Профиль и баланс</h2></div>
         <div class="form">
@@ -882,7 +926,8 @@ function renderChrome() {
   b.toggle('accent-platinum', state.settings.accent === 'platinum');
   $('#nav').innerHTML = Object.entries(PAGES).map(([k, [name, ic]]) => `<a href="#${k}" data-nav="${k}" class="${k === page ? 'active' : ''}" ${k === page ? 'aria-current="page"' : ''}>${icon(ic)}${name}</a>`).join('');
   const t = totals(inMonth(monthKey()));
-  $('#sideCard').innerHTML = `<div class="small muted">Текущий баланс</div><strong class="num gold">${money(balance())}</strong><div class="small muted">За месяц: <span class="${t.net < 0 ? 'red' : 'green'} num">${money(t.net, true)}</span></div>`;
+  $('#sideCard').innerHTML = `<div class="small muted">Текущий баланс</div><strong class="num gold">${money(balance())}</strong><div class="small muted">За месяц: <span class="${t.net < 0 ? 'red' : 'green'} num">${money(t.net, true)}</span></div>${cloudOn ? `<div class="small" style="margin-top:8px"><span class="${online ? 'green' : 'red'}">● ${online ? 'Онлайн' : 'Нет связи'}</span> · ${role === 'guest' ? 'участник' : 'создатель'}</div>` : ''}`;
+  b.toggle('guest', role === 'guest');
   const n = notifications().length;
   $('#bell').innerHTML = icon('bell') + (n ? `<span class="badge">${n}</span>` : '');
   $('#eye').innerHTML = icon(state.settings.hide ? 'eyeoff' : 'eye');
@@ -944,7 +989,8 @@ function opForm(op, type = 'expense') {
     if (op) Object.assign(state.operations.find(x => x.id === op.id) || {}, data);
     else state.operations.push({id:uid(), created:Date.now(), ...data});
     closeModal();
-    commit(op ? 'Операция обновлена' : cur === 'income' ? 'Доход добавлен' : 'Расход добавлен');
+    commit(op ? 'Операция обновлена' : cur === 'income' ? 'Доход добавлен' : 'Расход добавлен',
+      `${op ? 'изменил(а)' : 'добавил(а)'} ${cur === 'income' ? 'доход' : 'расход'} «${data.description || data.category}»`, amount);
     budgetRows(monthKey()).filter(r => r.cls === 'over' && !before.includes(r.name)).forEach(r => toast(`Превышен лимит: ${r.name}`, 'bad'));
     memberRows(monthKey()).filter(r => r.cls === 'over' && !membersBefore.includes(r.id)).forEach(r => toast(`Превышен личный лимит: ${r.name}`, 'bad'));
   };
@@ -957,20 +1003,64 @@ function memberForm(member) {
     <label class="field">Роль<input name="role" maxlength="30" value="${esc(x.role)}" list="roles" placeholder="Супруга, ребёнок…"></label>
     <datalist id="roles"><option value="Супруг"><option value="Супруга"><option value="Ребёнок"><option value="Родитель"></datalist>
     <label class="field">Лимит расходов в месяц, ₽<input name="limit" inputmode="decimal" value="${x.limit ? String(x.limit).replace('.', ',') : ''}" placeholder="Необязательно"></label>
+    ${role !== 'owner' ? '' : x.uid ? `<p class="full muted">Доступ выдан: ${esc(x.email)}</p><label class="field full">Доступ к сайту<select name="revoke"><option value="">Оставить</option><option value="1">Закрыть доступ</option></select></label>`
+      : `<label class="field">Email для входа<input type="email" name="email" autocomplete="off" placeholder="Необязательно"></label><label class="field">Пароль (от 6 символов)<input name="password" autocomplete="off"></label>`}
     <div class="full error" role="alert"></div>
     <div class="full modal-actions"><button type="button" class="btn" data-action="close">Отмена</button><button class="btn btn-gold">${member ? 'Сохранить' : 'Добавить'}</button></div>
   </form>`);
   const form = $('form', m);
-  form.onsubmit = e => {
+  form.onsubmit = async e => {
     e.preventDefault();
     const name = form.elements.person.value.trim(), role = form.elements.role.value.trim();
     const raw = form.elements.limit.value.trim(), limit = raw ? parseAmount(raw) : 0, err = $('.error', form);
     if (!name) return void (err.textContent = 'Введите имя');
     if (!(limit >= 0)) return void (err.textContent = 'Проверьте сумму лимита');
-    if (member) Object.assign(memberById(member.id) || {}, {name, role, limit});
-    else state.members.push({id:uid(), name, role, limit});
+    const access = {};
+    const email = form.elements.email ? form.elements.email.value.trim() : '';
+    if (email) {
+      const password = form.elements.password.value, button = $('.btn-gold', form);
+      if (password.length < 6) return void (err.textContent = 'Пароль должен быть не короче 6 символов');
+      button.disabled = true;
+      try { access.uid = await createAccount(email, password); access.email = email; }
+      catch (error) { button.disabled = false; return void (err.textContent = authError(error)); }
+      if (access.uid === CLOUD.ownerUid || state.members.some(y => y.uid === access.uid && (!member || y.id !== member.id))) {
+        button.disabled = false;
+        return void (err.textContent = 'Этот аккаунт уже используется');
+      }
+    }
+    if (form.elements.revoke && form.elements.revoke.value) Object.assign(access, {uid:'', email:''});
+    if (member) Object.assign(memberById(member.id) || {}, {name, role, limit, ...access});
+    else state.members.push({id:uid(), name, role, limit, uid:'', email:'', ...access});
     closeModal();
-    commit(member ? 'Участник обновлён' : 'Участник добавлен');
+    commit(member ? 'Участник обновлён' : 'Участник добавлен', `${member ? 'изменил(а)' : 'добавил(а)'} участника «${name}»`);
+  };
+}
+
+/* Взнос участника в семейный бюджет */
+function contributeForm() {
+  const m = openModal('Внести в семейный бюджет', `<form class="form" novalidate>
+    <label class="field">Сумма, ₽<input name="amount" inputmode="decimal" autocomplete="off"></label>
+    <label class="field">Дата<input type="date" name="date" value="${today()}" max="${today()}"></label>
+    <label class="field full">Комментарий<input name="description" maxlength="120" placeholder="Например, взнос на продукты"></label>
+    <div class="full error" role="alert"></div>
+    <div class="full modal-actions"><button type="button" class="btn" data-action="close">Отмена</button><button class="btn btn-gold">Внести</button></div>
+  </form>`);
+  const form = $('form', m);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const amount = parseAmount(form.elements.amount.value), date = form.elements.date.value, err = $('.error', form), button = $('.btn-gold', form);
+    if (!(amount > 0 && amount <= 1e9)) return void (err.textContent = 'Введите сумму от 0,01 до 1 000 000 000');
+    if (!isDate(date) || date > today()) return void (err.textContent = 'Укажите дату не позже сегодняшней');
+    button.disabled = true;
+    try {
+      await db('fk/contrib', 'POST', {uid:session.uid, member:myMemberId, amount, date, description:form.elements.description.value.trim() || 'Взнос в семейный бюджет', created:Date.now()});
+      closeModal();
+      toast('Деньги внесены в семейный бюджет');
+      pull();
+    } catch (error) {
+      button.disabled = false;
+      err.textContent = 'Не удалось отправить. Проверьте интернет и доступ';
+    }
   };
 }
 
@@ -996,7 +1086,7 @@ function goalForm(goal) {
     if (goal) Object.assign(state.goals.find(x => x.id === goal.id) || {}, {name, target, saved, date});
     else state.goals.push({id:uid(), name, target, saved, date});
     closeModal();
-    commit(goal ? 'Цель обновлена' : 'Цель создана');
+    commit(goal ? 'Цель обновлена' : 'Цель создана', `${goal ? 'изменил(а)' : 'создал(а)'} цель «${name}»`, target);
   };
 }
 
@@ -1019,7 +1109,8 @@ function fundForm(g) {
     if (!goal) return closeModal();
     goal.saved = round(goal.saved + sign * v);
     closeModal();
-    commit(goal.saved >= goal.target ? `Поздравляем! Цель «${goal.name}» достигнута` : 'Накопления обновлены');
+    commit(goal.saved >= goal.target ? `Поздравляем! Цель «${goal.name}» достигнута` : 'Накопления обновлены',
+      `${sign > 0 ? 'пополнил(а)' : 'снял(а) деньги с'} цел${sign > 0 ? 'ь' : 'и'} «${goal.name}»`, v);
   };
 }
 
@@ -1043,7 +1134,7 @@ function budgetForm(id) {
     if (!(v > 0)) return void ($('.error', form).textContent = 'Лимит должен быть больше нуля');
     if (form.cat.value === 'total') state.budgets.total = v; else state.budgets.categories[form.cat.value] = v;
     closeModal();
-    commit('Лимит сохранён');
+    commit('Лимит сохранён', `установил(а) лимит: ${form.cat.value === 'total' ? 'все расходы' : form.cat.value}`, v);
   };
 }
 
@@ -1084,7 +1175,7 @@ const actions = {
   'edit-op': id => { const o = state.operations.find(x => x.id === id); if (o) opForm(o); },
   'del-op': id => {
     const o = state.operations.find(x => x.id === id);
-    if (o) ask('Удалить операцию?', `${o.description || o.category}, ${money(o.amount)}, ${fmtDate(o.date)}. Действие нельзя отменить.`, 'Удалить', () => { state.operations = state.operations.filter(x => x.id !== id); commit('Операция удалена'); });
+    if (o) ask('Удалить операцию?', `${o.description || o.category}, ${money(o.amount)}, ${fmtDate(o.date)}. Действие нельзя отменить.`, 'Удалить', () => { state.operations = state.operations.filter(x => x.id !== id); commit('Операция удалена', `удалил(а) операцию «${o.description || o.category}»`, o.amount); });
   },
   'add-member': () => memberForm(),
   'edit-member': id => { const m = memberById(id); if (m) memberForm(m); },
@@ -1094,7 +1185,7 @@ const actions = {
       state.members = state.members.filter(x => x.id !== id);
       state.operations.forEach(o => { if (o.member === id) o.member = ''; });
       ui.filters = {};
-      commit('Участник удалён');
+      commit('Участник удалён', `удалил(а) участника «${m.name}»`);
     });
   },
   'member-history': id => { delete ui.filters.history; filtersFor('history').member = id; location.hash = 'history'; },
@@ -1103,7 +1194,7 @@ const actions = {
   'fund-goal': id => { const g = state.goals.find(x => x.id === id); if (g) fundForm(g); },
   'del-goal': id => {
     const g = state.goals.find(x => x.id === id);
-    if (g) ask('Удалить цель?', `Цель «${g.name}» и её прогресс будут удалены.`, 'Удалить', () => { state.goals = state.goals.filter(x => x.id !== id); commit('Цель удалена'); });
+    if (g) ask('Удалить цель?', `Цель «${g.name}» и её прогресс будут удалены.`, 'Удалить', () => { state.goals = state.goals.filter(x => x.id !== id); commit('Цель удалена', `удалил(а) цель «${g.name}»`); });
   },
   'edit-budget': id => budgetForm(id),
   'del-budget': id => ask('Удалить лимит?', id === 'total' ? 'Общий месячный лимит будет удалён.' : `Лимит категории «${id}» будет удалён.`, 'Удалить', () => {
@@ -1118,6 +1209,9 @@ const actions = {
   notifications: showNotifications,
   export: exportData,
   import: () => $('#importFile').click(),
+  contribute: () => contributeForm(),
+  logout: () => logout(),
+  rules: () => openModal('Правила Realtime Database', `<pre class="code">${esc(rulesText())}</pre>`),
   demo: () => ask('Загрузить демо-данные?', 'Текущие операции, бюджеты, цели и участники семьи будут заменены демонстрационными.', 'Заменить', () => {
     const settings = state.settings; state = demoState(); state.settings = settings; ui.filters = {}; commit('Демо-данные загружены');
   }),
@@ -1132,7 +1226,12 @@ document.addEventListener('click', e => {
   const link = e.target.closest('[data-nav]');
   if (link) document.body.classList.remove('menu');
   const el = e.target.closest('[data-action]');
-  if (el && actions[el.dataset.action]) actions[el.dataset.action](el.dataset.id, el);
+  if (!el || !actions[el.dataset.action]) return;
+  if (role === 'guest' && /^(add-|edit-|del-|fund-|demo|clear|import)/.test(el.dataset.action)) {
+    if (el.id === 'fab') contributeForm();
+    return;
+  }
+  actions[el.dataset.action](el.dataset.id, el);
 });
 
 function onFilter(el) {
@@ -1217,17 +1316,258 @@ window.addEventListener('resize', () => {
 });
 /* Синхронизация между вкладками */
 window.addEventListener('storage', e => {
-  if (e.key !== KEY || !e.newValue) return;
+  if (e.key !== KEY || !e.newValue || role === 'guest' || role === 'none') return;
   try { state = sanitize(JSON.parse(e.newValue)); closeModal(); render(false); } catch (_) {}
 });
 window.addEventListener('hashchange', route);
+
+/* ================= Общий доступ (Firebase REST API) ================= */
+const SESSION = KEY + '_session', DIRTY = KEY + '_dirty';
+let session = null, online = false, myMemberId = '', stream = null, streamTimer, pullTimer;
+let pulling = false, pullAgain = false, snapshot = '', publishQueue = Promise.resolve(), changes = 0;
+
+const store = {
+  get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
+};
+async function request(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw Object.assign(new Error((data && data.error && (data.error.message || data.error)) || 'HTTP ' + res.status), {status:res.status});
+  return data;
+}
+const identity = (method, body) => request(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${CLOUD.apiKey}`,
+  {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...body, returnSecureToken:true})});
+function authError(e) {
+  const m = e.message || '';
+  if (/INVALID_LOGIN|INVALID_PASSWORD|EMAIL_NOT_FOUND/.test(m)) return 'Неверный email или пароль';
+  if (/INVALID_EMAIL/.test(m)) return 'Проверьте email';
+  if (/TOO_MANY/.test(m)) return 'Слишком много попыток, подождите';
+  return 'Не удалось выполнить вход. Проверьте интернет и настройки Firebase';
+}
+async function createAccount(email, password) {
+  try { return (await identity('signUp', {email, password})).localId; }
+  catch (e) {
+    if (!/EMAIL_EXISTS/.test(e.message)) throw e;
+    return (await identity('signInWithPassword', {email, password})).localId; // аккаунт уже есть — нужен его пароль
+  }
+}
+async function token() {
+  if (session.idToken && Date.now() < session.expires) return session.idToken;
+  const current = session;
+  const data = await request(`https://securetoken.googleapis.com/v1/token?key=${CLOUD.apiKey}`,
+    {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({grant_type:'refresh_token', refresh_token:current.refresh})});
+  Object.assign(current, {idToken:data.id_token, refresh:data.refresh_token, expires:Date.now() + (data.expires_in - 120) * 1000});
+  if (session === current) store.set(SESSION, JSON.stringify({uid:current.uid, refresh:current.refresh}));
+  return current.idToken;
+}
+const dbUrl = async path => `${CLOUD.databaseURL.replace(/\/$/, '')}/${path}.json?auth=${await token()}`;
+const db = async (path, method = 'GET', body) => request(await dbUrl(path), {method, body: body === undefined ? undefined : JSON.stringify(body)});
+
+function setOnline(value) {
+  if (online === value) return;
+  online = value;
+  renderChrome();
+}
+const markDirty = () => { changes++; store.set(DIRTY, '1'); };
+
+/* Добавляет к данным взносы участников, которых там ещё нет */
+function withContribs(base, contrib) {
+  const known = new Set(base.operations.map(o => o.id));
+  const extra = Object.entries(contrib || {}).filter(([id, c]) => c && !known.has(id));
+  if (!extra.length) return base;
+  const names = Object.fromEntries(base.members.map(m => [m.id, m.name]));
+  return sanitize({...base,
+    operations:[...base.operations, ...extra.map(([id, c]) => ({...c, id, type:'income', category:'Семейный взнос'}))],
+    log:[...extra.map(([, c]) => ({t:c.created, who:names[c.member] || 'Участник', text:'внёс(ла) деньги в семейный бюджет', amount:c.amount})), ...base.log].sort((a, b) => b.t - a.t)
+  });
+}
+
+/* Создатель отправляет данные в базу; взносы удаляются из очереди тем же запросом */
+function publish(processed = []) {
+  publishQueue = publishQueue.then(async () => {
+    if (role !== 'owner') return;
+    const version = changes;
+    const access = Object.fromEntries(state.members.filter(m => m.uid).map(m => [m.uid, m.id]));
+    const body = {state:JSON.stringify({...state, settings:{}}), access};
+    processed.forEach(id => body['contrib/' + id] = null);
+    await db('fk', 'PATCH', body);
+    if (version === changes) store.set(DIRTY, null);
+    setOnline(true);
+  }).catch(() => { setOnline(false); toast('Изменения пока не отправлены. Отправим при восстановлении связи', 'warn'); });
+  return publishQueue;
+}
+
+async function pull() {
+  if (!session || role === 'none') return;
+  if (pulling) { pullAgain = true; return; }
+  pulling = true;
+  const current = session;
+  try {
+    const data = await db('fk') || {};
+    if (session !== current) return;
+    setOnline(true);
+    if ($('#loader')) $('#auth').innerHTML = '';
+    const before = state.operations.length, contrib = data.contrib || {};
+    if (role === 'guest') {
+      myMemberId = (data.access || {})[session.uid] || '';
+      if (!myMemberId) return logout('Доступ закрыт создателем');
+      const raw = JSON.stringify([data.state, contrib]);
+      if (raw === snapshot) return;
+      const first = !snapshot, settings = state.settings;
+      const next = withContribs(sanitize(JSON.parse(data.state)), contrib);
+      next.settings = settings;
+      next.settings.name = (next.members.find(m => m.id === myMemberId) || {}).name || '';
+      state = next; snapshot = raw;
+      refresh();
+      if (!first) toast('Данные обновлены');
+    } else {
+      const old = JSON.stringify(state);
+      if (data.state && !store.get(DIRTY)) {
+        const settings = state.settings;
+        state = sanitize(JSON.parse(data.state));
+        state.settings = settings;
+      }
+      state = withContribs(state, contrib);
+      const ids = Object.keys(contrib);
+      if (ids.length) { markDirty(); if (state.operations.length > before) toast('Получены новые взносы участников'); }
+      if (!data.state || ids.length || store.get(DIRTY)) publish(ids);
+      if (JSON.stringify(state) !== old) { save(); refresh(); }
+    }
+  } catch (e) {
+    if (session !== current) return;
+    if (e.status === 401 || e.status === 403) logout('Нет доступа. Проверьте правила базы или обратитесь к создателю');
+    else {
+      setOnline(false);
+      // без связи создатель может работать с копией на своём устройстве
+      if (role === 'owner' && store.get(KEY) && $('#loader')) $('#auth').innerHTML = '';
+    }
+  } finally {
+    pulling = false;
+    if (pullAgain) { pullAgain = false; pull(); }
+  }
+}
+/* Перерисовка после синхронизации без потери курсора в фильтрах */
+function refresh() {
+  const active = document.activeElement, view = $('#view');
+  if (view.contains(active) && active.matches('input, select')) {
+    if (active.dataset.filter && $('#opList')) { $('#opList').innerHTML = listHTML(page); renderChrome(); return; }
+    active.addEventListener('blur', () => setTimeout(() => render(false)), {once:true});
+    return renderChrome();
+  }
+  render(false);
+}
+
+/* Изменения приходят мгновенно через поток событий базы */
+async function connect() {
+  disconnect();
+  const current = session;
+  const retry = () => { disconnect(); setOnline(false); streamTimer = setTimeout(connect, 5000); };
+  try {
+    const url = await dbUrl('fk');
+    if (session !== current || !session) return;
+    stream = new EventSource(url);
+    const changed = () => { clearTimeout(pullTimer); pullTimer = setTimeout(pull, 250); };
+    stream.addEventListener('put', changed);
+    stream.addEventListener('patch', changed);
+    stream.addEventListener('cancel', () => { retry(); pull(); });
+    stream.addEventListener('auth_revoked', () => { session.expires = 0; retry(); });
+    stream.onerror = retry;
+    streamTimer = setTimeout(connect, 50 * 60 * 1000); // обновляем токен
+  } catch (e) {
+    if (session !== current) return;
+    if (e.status === 400) logout('Войдите снова'); else retry();
+  }
+}
+function disconnect() {
+  clearTimeout(streamTimer);
+  if (stream) stream.close();
+  stream = null;
+}
+
+function enter(data) {
+  session = data;
+  role = data.uid === CLOUD.ownerUid ? 'owner' : 'guest';
+  snapshot = '';
+  ui.filters = {};
+  if (role === 'guest') {
+    state = emptyState();
+    try { state.settings = {...state.settings, ...JSON.parse(store.get(KEY + '_prefs') || '{}')}; } catch (e) {}
+  } else state = load();
+  // пока данные из базы не получены, изменять ничего нельзя
+  $('#auth').innerHTML = `<div class="modal" id="loader" style="text-align:center"><p>Загружаем данные…</p><div class="btn-row" style="justify-content:center"><button class="btn" data-action="logout">Выйти</button></div></div>`;
+  render(true);
+  pull();
+  connect();
+}
+function logout(message) {
+  disconnect();
+  session = null; role = 'none'; snapshot = ''; online = false;
+  store.set(SESSION, null);
+  state = emptyState();
+  closeModal();
+  render(false);
+  showLogin();
+  if (message) toast(message, 'warn');
+}
+function showLogin() {
+  $('#auth').innerHTML = `<form class="modal form" style="grid-template-columns:1fr" novalidate>
+    <div class="logo" style="margin:0"><div class="logo-mark">F</div><div><b>FinKontrol</b><span>Premium</span></div></div>
+    <label class="field">Email<input type="email" name="email" autocomplete="username"></label>
+    <label class="field">Пароль<input type="password" name="password" autocomplete="current-password"></label>
+    <div class="error" role="alert"></div>
+    <button class="btn btn-gold">Войти</button>
+    <p class="small muted">Доступ участникам выдаёт создатель сайта.</p></form>`;
+  const form = $('#auth form');
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const button = $('.btn', form);
+    button.disabled = true;
+    try {
+      const d = await identity('signInWithPassword', {email:form.elements.email.value.trim(), password:form.elements.password.value});
+      store.set(SESSION, JSON.stringify({uid:d.localId, refresh:d.refreshToken}));
+      enter({uid:d.localId, refresh:d.refreshToken, idToken:d.idToken, expires:Date.now() + (d.expiresIn - 120) * 1000});
+    } catch (error) {
+      button.disabled = false;
+      $('.error', form).textContent = authError(error);
+    }
+  };
+}
+function rulesText() {
+  const owner = CLOUD.ownerUid || 'ВАШ_UID';
+  const member = "root.child('fk/access/' + auth.uid)";
+  return JSON.stringify({rules:{fk:{
+    '.read': `auth != null && (auth.uid === '${owner}' || ${member}.exists())`,
+    '.write': `auth != null && auth.uid === '${owner}'`,
+    contrib:{$id:{
+      '.write': `auth != null && !data.exists() && newData.exists() && ${member}.exists()`,
+      '.validate': `newData.hasChildren(['uid','member','amount','date','description','created'])`,
+      uid:{'.validate':'newData.val() === auth.uid'},
+      member:{'.validate':`newData.val() === ${member}.val()`},
+      amount:{'.validate':'newData.isNumber() && newData.val() > 0 && newData.val() <= 1000000000'},
+      date:{'.validate':'newData.isString() && newData.val().length === 10'},
+      description:{'.validate':'newData.isString() && newData.val().length <= 120'},
+      created:{'.validate':'newData.isNumber() && newData.val() <= now + 600000'},
+      $other:{'.validate':false}
+    }}
+  }}}, null, 2);
+}
+window.addEventListener('online', () => { if (session) { connect(); pull(); } });
+window.addEventListener('offline', () => setOnline(false));
+document.addEventListener('visibilitychange', () => { if (!document.hidden && session) pull(); });
 
 /* ================= Запуск ================= */
 $('#burger').innerHTML = icon('menu');
 $('#searchIc').innerHTML = icon('search');
 $('#fab').innerHTML = icon('plus');
 if (!loadWarning) save();
+if (cloudOn) state = emptyState(); // до входа данные не показываем
 route();
+if (cloudOn) {
+  let saved = null;
+  try { saved = JSON.parse(store.get(SESSION)); } catch (e) {}
+  if (saved && saved.uid && saved.refresh) enter(saved); else showLogin();
+}
 if (loadWarning) toast(loadWarning, 'warn');
 if (document.fonts) document.fonts.ready.then(drawCharts);
 </script>
